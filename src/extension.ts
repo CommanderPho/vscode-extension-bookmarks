@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { BookmarkStore } from './store';
 import { TagTreeElement, TagTreeProvider } from './tagTreeProvider';
-import { DiscoverPanel } from './discoverPanel';
+import { DiscoverPanel, DiscoverViewProvider } from './discoverPanel';
 import {
   exportStoreData,
   importStoreData,
@@ -124,6 +124,15 @@ export function activate(context: vscode.ExtensionContext): void {
   reg('extensionBookmarks.importData', async () => {
     await importStoreData(store);
   });
+
+  const discoverViewProvider = new DiscoverViewProvider(store);
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(
+      DiscoverViewProvider.viewType,
+      discoverViewProvider,
+      { webviewOptions: { retainContextWhenHidden: true } }
+    )
+  );
 
   context.subscriptions.push(store, treeProvider, treeView);
 }

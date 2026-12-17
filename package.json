@@ -45,8 +45,22 @@
         }
       }
     },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "extensionBookmarks",
+          "title": "Extension Bookmarks",
+          "icon": "media/sidebar-icon.svg"
+        }
+      ]
+    },
     "views": {
-      "extensions": [
+      "extensionBookmarks": [
+        {
+          "type": "webview",
+          "id": "extensionBookmarks.discoverView",
+          "name": "Discover & Search"
+        },
         {
           "id": "extensionBookmarks.tagLists",
           "name": "Tag Lists & Bookmarks",
@@ -166,6 +180,11 @@
       "view/title": [
         {
           "command": "extensionBookmarks.openDiscover",
+          "when": "view == extensionBookmarks.discoverView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "extensionBookmarks.openDiscover",
           "when": "view == extensionBookmarks.tagLists",
           "group": "navigation@1"
         },
@@ -276,9 +295,12 @@
     "package": "vsce package"
   },
   "devDependencies": {
-    "@types/vscode": "^1.85.0",
     "@types/node": "^20.11.0",
-    "typescript": "^5.3.0",
-    "@vscode/vsce": "^2.22.0"
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "^5.3.0"
+  },
+  "allowScripts": {
+    "@vscode/vsce-sign@2.1.1": true
   }
 }

@@ -87,6 +87,195 @@ function renderBasicMarkdown(md: string): string {
   return out.join('\n');
 }
 
+type DiscoverMode = 'panel' | 'sidebar';
+
+interface DiscoverMessageHooks {
+  nextSearchSeq: () => number;
+  getSearchSeq: () => number;
+  onReady?: () => Promise<void> | void;
+  onOpenDetail: (extension: ExtensionSummary) => Promise<void> | void;
+}
+
+function postDiscoverState(webview: vscode.Webview, store: BookmarkStore): void {
+  const installedIds = Array.from(getInstalledExtensionsMap().keys());
+  void webview.postMessage({
+    type: 'state',
+    defaultRegistry: getDefaultRegistryMode(),
+    tags: store.getAllTagOptions(),
+    records: store.getSnapshot().extensions,
+    installedIds,
+  });
+}
+
+async function handleDiscoverMessage(
+  webview: vscode.Webview,
+  store: BookmarkStore,
+  msg: any,
+  hooks: DiscoverMessageHooks
+): Promise<void> {
+  if (!msg || typeof msg.type !== 'string') {
+    return;
+  }
+  switch (msg.type) {
+    case 'ready': {
+      postDiscoverState(webview, store);
+      await hooks.onReady?.();
+      break;
+    }
+    case 'search': {
+      const seq = hooks.nextSearchSeq();
+      const query = String(msg.query || '');
+      const registry = (msg.registry as RegistryQueryMode) || getDefaultRegistryMode();
+      const page = Number(msg.page || 1);
+      const sort = (msg.sort as SortMode) || 'relevance';
+      const scope = String(msg.scope || 'registry');
+
+      if (scope === 'installed') {
+        const q = query.trim().toLowerCase();
+        const items = Array.from(getInstalledExtensionsMap().values())
+          .filter((ext) => !q || ext.id.includes(q) || ext.displayName.toLowerCase().includes(q) || ext.shortDescription.toLowerCase().includes(q))
+          .sort((a, b) => a.displayName.localeCompare(b.displayName, undefined, { sensitivity: 'base' }));
+        void webview.postMessage({ type: 'searchResults', page: 1, items, hasMore: false, errors: [] });
+        return;
+      }
+
+      if (scope === 'saved' || scope === 'bookmarked' || scope.startsWith('tag:')) {
+        const q = query.trim().toLowerCase();
+        let records = store.getAllExtensions();
+        if (scope === 'bookmarked') {
+          records = records.filter((r) => r.bookmarked);
+        } else if (scope.startsWith('tag:')) {
+          const tagId = scope.slice(4);
+          records = store.getExtensionsInTag(tagId, true);
+        }
+        const items: ExtensionSummary[] = records
+          .filter((r) =>
+            !q ||
+            r.id.includes(q) ||
+            r.displayName.toLowerCase().includes(q) ||
+            r.shortDescription.toLowerCase().includes(q) ||
+            r.note.toLowerCase().includes(q)
+          )
+          .map((r) => ({ ...r }));
+        void webview.postMessage({ type: 'searchResults', page: 1, items, hasMore: false, errors: [] });
+        return;
+      }
+
+      const result = await searchRegistries(query, registry, page, sort);
+      if (seq !== hooks.getSearchSeq()) {
+        return;
+      }
+      void webview.postMessage({
+        type: 'searchResults',
+        page,
+        items: result.items,
+        hasMore: result.hasMore,
+        errors: result.errors,
+      });
+      break;
+    }
+    case 'openDetail': {
+      await hooks.onOpenDetail(msg.extension as ExtensionSummary);
+      break;
+    }
+    case 'toggleBookmark': {
+      await store.toggleBookmark(msg.extension as ExtensionSummary);
+      break;
+    }
+    case 'editTags': {
+      await promptEditExtensionTags(store, msg.extension as ExtensionSummary);
+      break;
+    }
+    case 'removeTag': {
+      await store.removeTagFromExtension(String(msg.extensionId), String(msg.tagId));
+      break;
+    }
+    case 'editNotePrompt': {
+      await promptEditExtensionNote(store, msg.extension as ExtensionSummary);
+      break;
+    }
+    case 'saveNote': {
+      await store.setExtensionNote(msg.extension as ExtensionSummary, String(msg.note || ''));
+      void webview.postMessage({ type: 'noteSaved', extensionId: normalizeExtId(msg.extension.id) });
+      break;
+    }
+    case 'install': {
+      const id = String(msg.extensionId);
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Installing ${id}...` },
+        async () => {
+          await vscode.commands.executeCommand('workbench.extensions.installExtension', id);
+        }
+      );
+      postDiscoverState(webview, store);
+      break;
+    }
+    case 'uninstall': {
+      const id = String(msg.extensionId);
+      if (!isExtensionInstalled(id)) {
+        postDiscoverState(webview, store);
+        return;
+      }
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Uninstalling ${id}...` },
+        async () => {
+          await vscode.commands.executeCommand('workbench.extensions.uninstallExtension', id);
+        }
+      );
+      postDiscoverState(webview, store);
+      break;
+    }
+    case 'openNative': {
+      await vscode.commands.executeCommand('extension.open', String(msg.extensionId));
+      break;
+    }
+    case 'copyId': {
+      await vscode.env.clipboard.writeText(String(msg.extensionId));
+      vscode.window.showInformationMessage(`Copied ${msg.extensionId}`);
+      break;
+    }
+    case 'openExternal': {
+      const url = String(msg.url || '');
+      if (/^https?:\/\//i.test(url)) {
+        await vscode.env.openExternal(vscode.Uri.parse(url));
+      }
+      break;
+    }
+  }
+}
+
+export class DiscoverViewProvider implements vscode.WebviewViewProvider {
+  public static readonly viewType = 'extensionBookmarks.discoverView';
+
+  constructor(private readonly store: BookmarkStore) {}
+
+  public resolveWebviewView(webviewView: vscode.WebviewView): void {
+    webviewView.webview.options = { enableScripts: true };
+    webviewView.webview.html = getDiscoverHtml('sidebar');
+
+    let searchSeq = 0;
+    const disposables: vscode.Disposable[] = [
+      this.store.onDidChange(() => postDiscoverState(webviewView.webview, this.store)),
+      vscode.extensions.onDidChange(() => postDiscoverState(webviewView.webview, this.store)),
+      webviewView.webview.onDidReceiveMessage((msg) =>
+        void handleDiscoverMessage(webviewView.webview, this.store, msg, {
+          nextSearchSeq: () => ++searchSeq,
+          getSearchSeq: () => searchSeq,
+          onOpenDetail: (ext) => {
+            DiscoverPanel.createOrShow(this.store, ext);
+          },
+        })
+      ),
+    ];
+
+    webviewView.onDidDispose(() => {
+      for (const d of disposables) {
+        d.dispose();
+      }
+    });
+  }
+}
+
 export class DiscoverPanel {
   public static currentPanel: DiscoverPanel | undefined;
   private readonly panel: vscode.WebviewPanel;
@@ -121,13 +310,29 @@ export class DiscoverPanel {
     private pendingDetail?: ExtensionSummary | string
   ) {
     this.panel = panel;
-    this.panel.webview.html = this.getHtml();
+    this.panel.webview.html = getDiscoverHtml('panel');
 
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
-    this.store.onDidChange(() => this.postState(), null, this.disposables);
-    vscode.extensions.onDidChange(() => this.postState(), null, this.disposables);
+    this.store.onDidChange(() => postDiscoverState(this.panel.webview, this.store), null, this.disposables);
+    vscode.extensions.onDidChange(() => postDiscoverState(this.panel.webview, this.store), null, this.disposables);
 
-    this.panel.webview.onDidReceiveMessage((msg) => void this.handleMessage(msg), null, this.disposables);
+    this.panel.webview.onDidReceiveMessage(
+      (msg) =>
+        void handleDiscoverMessage(this.panel.webview, this.store, msg, {
+          nextSearchSeq: () => ++this.searchSeq,
+          getSearchSeq: () => this.searchSeq,
+          onReady: async () => {
+            if (this.pendingDetail) {
+              const target = this.pendingDetail;
+              this.pendingDetail = undefined;
+              await this.openDetail(target);
+            }
+          },
+          onOpenDetail: (ext) => this.openDetail(ext),
+        }),
+      null,
+      this.disposables
+    );
   }
 
   public dispose(): void {
@@ -136,17 +341,6 @@ export class DiscoverPanel {
     for (const d of this.disposables) {
       d.dispose();
     }
-  }
-
-  private postState(): void {
-    const installedIds = Array.from(getInstalledExtensionsMap().keys());
-    void this.panel.webview.postMessage({
-      type: 'state',
-      defaultRegistry: getDefaultRegistryMode(),
-      tags: this.store.getAllTagOptions(),
-      records: this.store.getSnapshot().extensions,
-      installedIds,
-    });
   }
 
   public async openDetail(target: ExtensionSummary | string): Promise<void> {
@@ -183,144 +377,9 @@ export class DiscoverPanel {
       readmeHtml,
     });
   }
+}
 
-  private async handleMessage(msg: any): Promise<void> {
-    if (!msg || typeof msg.type !== 'string') {
-      return;
-    }
-    switch (msg.type) {
-      case 'ready': {
-        this.postState();
-        if (this.pendingDetail) {
-          const target = this.pendingDetail;
-          this.pendingDetail = undefined;
-          await this.openDetail(target);
-        }
-        break;
-      }
-      case 'search': {
-        const seq = ++this.searchSeq;
-        const query = String(msg.query || '');
-        const registry = (msg.registry as RegistryQueryMode) || getDefaultRegistryMode();
-        const page = Number(msg.page || 1);
-        const sort = (msg.sort as SortMode) || 'relevance';
-        const scope = String(msg.scope || 'registry');
-
-        if (scope === 'installed') {
-          const q = query.trim().toLowerCase();
-          const items = Array.from(getInstalledExtensionsMap().values())
-            .filter((ext) => !q || ext.id.includes(q) || ext.displayName.toLowerCase().includes(q) || ext.shortDescription.toLowerCase().includes(q))
-            .sort((a, b) => a.displayName.localeCompare(b.displayName, undefined, { sensitivity: 'base' }));
-          void this.panel.webview.postMessage({ type: 'searchResults', page: 1, items, hasMore: false, errors: [] });
-          return;
-        }
-
-        if (scope === 'saved' || scope === 'bookmarked' || scope.startsWith('tag:')) {
-          const q = query.trim().toLowerCase();
-          let records = this.store.getAllExtensions();
-          if (scope === 'bookmarked') {
-            records = records.filter((r) => r.bookmarked);
-          } else if (scope.startsWith('tag:')) {
-            const tagId = scope.slice(4);
-            records = this.store.getExtensionsInTag(tagId, true);
-          }
-          const items: ExtensionSummary[] = records
-            .filter((r) =>
-              !q ||
-              r.id.includes(q) ||
-              r.displayName.toLowerCase().includes(q) ||
-              r.shortDescription.toLowerCase().includes(q) ||
-              r.note.toLowerCase().includes(q)
-            )
-            .map((r) => ({ ...r }));
-          void this.panel.webview.postMessage({ type: 'searchResults', page: 1, items, hasMore: false, errors: [] });
-          return;
-        }
-
-        const result = await searchRegistries(query, registry, page, sort);
-        if (seq !== this.searchSeq) {
-          return;
-        }
-        void this.panel.webview.postMessage({
-          type: 'searchResults',
-          page,
-          items: result.items,
-          hasMore: result.hasMore,
-          errors: result.errors,
-        });
-        break;
-      }
-      case 'openDetail': {
-        await this.openDetail(msg.extension as ExtensionSummary);
-        break;
-      }
-      case 'toggleBookmark': {
-        await this.store.toggleBookmark(msg.extension as ExtensionSummary);
-        break;
-      }
-      case 'editTags': {
-        await promptEditExtensionTags(this.store, msg.extension as ExtensionSummary);
-        break;
-      }
-      case 'removeTag': {
-        await this.store.removeTagFromExtension(String(msg.extensionId), String(msg.tagId));
-        break;
-      }
-      case 'editNotePrompt': {
-        await promptEditExtensionNote(this.store, msg.extension as ExtensionSummary);
-        break;
-      }
-      case 'saveNote': {
-        await this.store.setExtensionNote(msg.extension as ExtensionSummary, String(msg.note || ''));
-        void this.panel.webview.postMessage({ type: 'noteSaved', extensionId: normalizeExtId(msg.extension.id) });
-        break;
-      }
-      case 'install': {
-        const id = String(msg.extensionId);
-        await vscode.window.withProgress(
-          { location: vscode.ProgressLocation.Notification, title: `Installing ${id}...` },
-          async () => {
-            await vscode.commands.executeCommand('workbench.extensions.installExtension', id);
-          }
-        );
-        this.postState();
-        break;
-      }
-      case 'uninstall': {
-        const id = String(msg.extensionId);
-        if (!isExtensionInstalled(id)) {
-          this.postState();
-          return;
-        }
-        await vscode.window.withProgress(
-          { location: vscode.ProgressLocation.Notification, title: `Uninstalling ${id}...` },
-          async () => {
-            await vscode.commands.executeCommand('workbench.extensions.uninstallExtension', id);
-          }
-        );
-        this.postState();
-        break;
-      }
-      case 'openNative': {
-        await vscode.commands.executeCommand('extension.open', String(msg.extensionId));
-        break;
-      }
-      case 'copyId': {
-        await vscode.env.clipboard.writeText(String(msg.extensionId));
-        vscode.window.showInformationMessage(`Copied ${msg.extensionId}`);
-        break;
-      }
-      case 'openExternal': {
-        const url = String(msg.url || '');
-        if (/^https?:\/\//i.test(url)) {
-          await vscode.env.openExternal(vscode.Uri.parse(url));
-        }
-        break;
-      }
-    }
-  }
-
-  private getHtml(): string {
+function getDiscoverHtml(mode: DiscoverMode): string {
     const nonce = crypto.randomBytes(16).toString('base64');
     return `<!DOCTYPE html>
 <html lang="en">
@@ -556,9 +615,89 @@ export class DiscoverPanel {
   .readme .md-img { max-width: 100%; height: auto; }
   .readme .md-gap { height: 6px; }
   .hidden { display: none !important; }
+  body.sidebar {
+    background: var(--vscode-sideBar-background);
+  }
+  body.sidebar .toolbar {
+    padding: 8px;
+    gap: 6px;
+  }
+  body.sidebar .search-row {
+    gap: 4px;
+  }
+  body.sidebar #searchInput {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  body.sidebar select {
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: 11px;
+    padding: 4px 5px;
+  }
+  body.sidebar button {
+    padding: 3px 7px;
+    font-size: 11px;
+  }
+  body.sidebar .scope-row {
+    gap: 4px;
+  }
+  body.sidebar .pill {
+    padding: 2px 7px;
+    font-size: 11px;
+  }
+  body.sidebar .container {
+    padding: 8px;
+    max-width: none;
+  }
+  body.sidebar .grid {
+    gap: 6px;
+  }
+  body.sidebar .card {
+    padding: 8px;
+    gap: 8px;
+  }
+  body.sidebar .icon {
+    width: 32px;
+    height: 32px;
+    font-size: 14px;
+    border-radius: 4px;
+  }
+  body.sidebar .card-body {
+    gap: 4px;
+  }
+  body.sidebar .card-head {
+    gap: 5px;
+  }
+  body.sidebar .title-link {
+    font-size: 12.5px;
+    word-break: break-word;
+  }
+  body.sidebar .meta {
+    font-size: 11px;
+    gap: 5px;
+  }
+  body.sidebar .badge {
+    font-size: 10px;
+    padding: 1px 4px;
+  }
+  body.sidebar .desc {
+    font-size: 11.5px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  body.sidebar .actions-row {
+    gap: 4px;
+  }
+  body.sidebar .chip {
+    font-size: 10.5px;
+    padding: 1px 5px;
+  }
 </style>
 </head>
-<body>
+<body class="${mode}">
   <div id="searchView">
     <div class="toolbar">
       <div class="search-row">
@@ -1000,5 +1139,4 @@ export class DiscoverPanel {
 </script>
 </body>
 </html>`;
-  }
 }

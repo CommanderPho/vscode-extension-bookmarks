@@ -6,7 +6,9 @@ Discover, bookmark, tag (in nested named lists), and annotate VS Code and Open V
 
 The official VS Code Extension API does not allow extensions to inject buttons, tags, or badges directly into the built-in Marketplace extension details page or the built-in Extensions search results. To work cleanly without unsupported workbench patching, this extension provides:
 
-- **Tag Lists & Bookmarks (`TreeView`)** inside the **Extensions** sidebar:
+- **Extension Bookmarks sidebar** (dedicated Activity Bar icon):
+  - **Discover & Search (`WebviewView`)**: search and browse directly in the sidebar; click an extension to open its full details and README in an editor tab.
+  - **Tag Lists & Bookmarks (`TreeView`)**:
   - Nested named lists (seeded with `to-eval`, `git-helpers`, and `eval-bad`).
   - Create, nest (including slash-separated paths like `git-helpers/diff`), rename, move, delete, and drag-and-drop lists or extensions.
   - Virtual **Bookmarked** and **All Saved** views, showing both installed and uninstalled extensions with inline note previews.
