@@ -1,0 +1,8 @@
+node_modules
+out
+*.vsix
+.DS_Store
+
+# Change Clusters (local metadata — do not commit)
+.vscode/change-clusters/
+.change-clusters/
