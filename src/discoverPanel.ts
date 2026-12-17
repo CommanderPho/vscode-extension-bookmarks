@@ -464,6 +464,33 @@ function getDiscoverHtml(mode: DiscoverMode): string {
     flex-wrap: wrap;
     align-items: center;
   }
+  .tag-filter-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  .tag-filter-wrap select {
+    padding: 3px 8px;
+    font-size: 12px;
+    min-width: 0;
+  }
+  .tag-filter-wrap select.active {
+    outline: 1px solid var(--vscode-focusBorder);
+  }
+  .tag-filter-clear {
+    padding: 2px 5px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--vscode-descriptionForeground);
+    font-size: 14px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .tag-filter-clear:hover {
+    color: var(--vscode-errorForeground);
+    background: var(--vscode-toolbar-hoverBackground, var(--vscode-button-secondaryHoverBackground));
+  }
   .pill {
     padding: 3px 10px;
     border-radius: 12px;
@@ -641,6 +668,20 @@ function getDiscoverHtml(mode: DiscoverMode): string {
   }
   body.sidebar .scope-row {
     gap: 4px;
+  }
+  body.sidebar .tag-filter-wrap {
+    flex: 1 1 110px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  body.sidebar .tag-filter-wrap select {
+    flex: 1 1 0;
+    padding: 2px 5px;
+    font-size: 11px;
+  }
+  body.sidebar .tag-filter-clear {
+    padding: 1px 4px;
+    font-size: 13px;
   }
   body.sidebar .pill {
     padding: 2px 7px;
@@ -847,14 +888,19 @@ function getDiscoverHtml(mode: DiscoverMode): string {
       '<button class="pill ' + (state.scope === s.key ? 'active' : '') + '" data-scope="' + esc(s.key) + '">' + s.label + '</button>'
     ).join('');
 
-    if (state.tags.length > 0) {
-      const selectedTag = state.scope.startsWith('tag:') ? state.scope.slice(4) : '';
-      html += '<select id="tagFilterSelect" title="Filter by nested tag list" style="padding:3px 8px;font-size:12px;">' +
+    const selectedTag = state.scope.startsWith('tag:') ? state.scope.slice(4) : '';
+    if (state.tags.length > 0 || selectedTag) {
+      html += '<span class="tag-filter-wrap">' +
+        '<select id="tagFilterSelect" class="' + (selectedTag ? 'active' : '') + '" title="Filter by nested tag list">' +
         '<option value="">Filter by Tag List...</option>' +
         state.tags.map((t) =>
           '<option value="' + esc(t.id) + '" ' + (selectedTag === t.id ? 'selected' : '') + '>' + esc(t.path) + '</option>'
         ).join('') +
-        '</select>';
+        '</select>' +
+        (selectedTag
+          ? '<button type="button" id="tagFilterClearBtn" class="tag-filter-clear" title="Clear tag filter" aria-label="Clear tag filter">&times;</button>'
+          : '') +
+        '</span>';
     }
     el.scopeRow.innerHTML = html;
 
@@ -862,6 +908,13 @@ function getDiscoverHtml(mode: DiscoverMode): string {
     if (tagSelect) {
       tagSelect.addEventListener('change', () => {
         state.scope = tagSelect.value ? ('tag:' + tagSelect.value) : 'registry';
+        runSearch(1);
+      });
+    }
+    const tagClearBtn = document.getElementById('tagFilterClearBtn');
+    if (tagClearBtn) {
+      tagClearBtn.addEventListener('click', () => {
+        state.scope = 'registry';
         runSearch(1);
       });
     }

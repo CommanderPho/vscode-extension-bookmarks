@@ -99,54 +99,127 @@ export async function promptDeleteTag(store: BookmarkStore, tagId: string): Prom
   }
 }
 
+interface TagPickItem extends vscode.QuickPickItem {
+  tagId?: string;
+  createPath?: string;
+}
+
+function normalizeTagPathInput(raw: string): string {
+  return raw.split('/').map((s) => s.trim()).filter(Boolean).join(' / ');
+}
+
 export async function promptEditExtensionTags(store: BookmarkStore, summary: Partial<ExtensionSummary> & { id: string }): Promise<void> {
   const current = store.getExtension(summary.id);
   const selectedIds = new Set(current?.tagIds || []);
   const options = store.getAllTagOptions();
+  const existingPaths = new Set(options.map((opt) => opt.path.toLowerCase()));
 
-  const CREATE_SENTINEL = '__create_new_tag__';
-  const items: Array<vscode.QuickPickItem & { tagId: string }> = [
-    ...options.map((opt) => ({
-      label: opt.path,
-      tagId: opt.id,
-      picked: selectedIds.has(opt.id),
-      description: selectedIds.has(opt.id) ? 'assigned' : undefined,
-    })),
-    {
-      label: '$(plus) Create new tag list...',
-      tagId: CREATE_SENTINEL,
-      picked: false,
-      alwaysShow: true,
-    },
-  ];
+  const tagItems: TagPickItem[] = options.map((opt) => ({
+    label: opt.path,
+    tagId: opt.id,
+    description: selectedIds.has(opt.id) ? 'assigned' : undefined,
+  }));
 
-  const picked = await vscode.window.showQuickPick(items, {
-    canPickMany: true,
-    title: `Tags for ${summary.displayName || summary.id}`,
-    placeHolder: 'Check/uncheck tag lists (or select "Create new tag list...")',
+  const quickPick = vscode.window.createQuickPick<TagPickItem>();
+  quickPick.canSelectMany = true;
+  quickPick.title = `Tags for ${summary.displayName || summary.id}`;
+  quickPick.placeholder = 'Check/uncheck tag lists, or type a new name (use "/" to nest) and press Enter';
+  quickPick.items = tagItems;
+  quickPick.selectedItems = tagItems.filter((item) => item.tagId && selectedIds.has(item.tagId));
+
+  let currentCreateItem: TagPickItem | undefined;
+  let syncingSelection = false;
+  let accepted = false;
+
+  await new Promise<void>((resolve, reject) => {
+    const disposables: vscode.Disposable[] = [quickPick];
+
+    disposables.push(
+      quickPick.onDidChangeSelection((items) => {
+        if (syncingSelection) {
+          return;
+        }
+        selectedIds.clear();
+        for (const item of items) {
+          if (item.tagId) {
+            selectedIds.add(item.tagId);
+          }
+        }
+      })
+    );
+
+    disposables.push(
+      quickPick.onDidChangeValue((value) => {
+        const normalized = normalizeTagPathInput(value);
+        const nextCreatePath = normalized && !existingPaths.has(normalized.toLowerCase()) ? normalized : undefined;
+        if (nextCreatePath === currentCreateItem?.createPath) {
+          return;
+        }
+        currentCreateItem = nextCreatePath
+          ? {
+              label: `$(plus) Create "${nextCreatePath}"`,
+              description: 'Press Enter to create & assign',
+              createPath: nextCreatePath,
+              alwaysShow: true,
+            }
+          : undefined;
+
+        syncingSelection = true;
+        try {
+          quickPick.items = currentCreateItem ? [...tagItems, currentCreateItem] : tagItems;
+          quickPick.selectedItems = tagItems.filter((item) => item.tagId && selectedIds.has(item.tagId));
+        } finally {
+          syncingSelection = false;
+        }
+      })
+    );
+
+    disposables.push(
+      quickPick.onDidAccept(async () => {
+        if (accepted) {
+          return;
+        }
+        accepted = true;
+
+        const createRequested = Boolean(
+          currentCreateItem &&
+          (
+            quickPick.activeItems.includes(currentCreateItem) ||
+            quickPick.selectedItems.includes(currentCreateItem) ||
+            quickPick.activeItems.length === 0
+          )
+        );
+        const createPath = createRequested ? currentCreateItem?.createPath : undefined;
+        const idsToSave = Array.from(selectedIds);
+
+        quickPick.hide();
+
+        try {
+          if (createPath) {
+            const node = await store.ensureTagPath(createPath, null);
+            idsToSave.push(node.id);
+          }
+          await store.setExtensionTags(summary, idsToSave);
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
+      })
+    );
+
+    disposables.push(
+      quickPick.onDidHide(() => {
+        for (const d of disposables) {
+          d.dispose();
+        }
+        if (!accepted) {
+          resolve();
+        }
+      })
+    );
+
+    quickPick.show();
   });
-  if (!picked) {
-    return;
-  }
-
-  let wantsCreate = false;
-  const nextIds: string[] = [];
-  for (const item of picked) {
-    if (item.tagId === CREATE_SENTINEL) {
-      wantsCreate = true;
-    } else {
-      nextIds.push(item.tagId);
-    }
-  }
-
-  if (wantsCreate) {
-    const newId = await promptCreateTag(store, null);
-    if (newId) {
-      nextIds.push(newId);
-    }
-  }
-
-  await store.setExtensionTags(summary, nextIds);
 }
 
 export async function promptEditExtensionNote(store: BookmarkStore, summary: Partial<ExtensionSummary> & { id: string }): Promise<void> {
