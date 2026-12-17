@@ -4,6 +4,10 @@
   "description": "Discover, bookmark, tag (in nested named lists), and annotate VS Code / Open VSX extensions whether installed or not.",
   "version": "0.1.0",
   "publisher": "phohale",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CommanderPho/vscode-extension-bookmarks.git"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
